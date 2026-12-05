@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on Keep a Changelog.
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-05
+
+### Added
+- Notes with nested checkboxes, bullets and plain text, any depth.
+- Drag-to-reorder (whole sub-tree moves with its parent; drag sideways to nest/un-nest), indent/outdent and move buttons on a toolbar above the keyboard.
+- Google sign-in; invite-only access (`ALLOWED_EMAILS` may create notes, invitees can sign in to see what was shared).
+- Per-note sharing by email with Owner / Can edit / Can view roles, enforced on the server.
+- Live updates over WebSockets (Durable Object hub) with presence: who is viewing a note and which line they are editing.
+- History per note with plain-language entries and undo; Recently deleted notes kept for 30 days.
+- Offline support (service worker + local queue), installable on the iPhone home screen.
+- Dependency-free build, local dev server, server test suite, and Cloudflare deploy script.

@@ -1,0 +1,19 @@
+# build outputs
+dist/
+
+# local test database
+.dev/
+
+# local deploy record (account/database ids) and any env files
+deploy.config.json
+.env
+.env.*
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS/editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Notes">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/styles.css">
+<title>Our Notes</title>
+</head>
+<body>
+
+<!-- Sign in -->
+<main id="login-view" class="view" hidden>
+  <div class="login">
+    <img src="/icon-192.png" alt="" class="login-icon">
+    <h1>Our Notes</h1>
+    <a id="google-btn" class="google-btn" href="/auth/google/start" hidden>
+      <svg viewBox="0 0 48 48" class="g-logo"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.8-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>
+      Sign in with Google
+    </a>
+    <form id="dev-form" class="dev-form" hidden>
+      <p class="hint">Local test mode</p>
+      <input id="dev-email" type="email" placeholder="me@example.com" autocapitalize="none" autocomplete="email" required>
+      <button type="submit" class="primary">Sign in (test)</button>
+    </form>
+    <p id="login-error" class="error" hidden></p>
+    <p class="hint">Only people who have been invited can sign in.</p>
+  </div>
+</main>
+
+<!-- Note list -->
+<main id="list-view" class="view" hidden>
+  <header class="bar">
+    <h1 class="bar-title">Notes</h1>
+    <div class="bar-right">
+      <span class="status"></span>
+      <button id="account-btn" class="avatar" type="button" aria-label="Account"></button>
+    </div>
+  </header>
+  <div class="list-tools">
+    <input id="search" type="search" placeholder="Search" autocomplete="off">
+    <div class="seg" id="filter" role="tablist">
+      <button type="button" data-f="all">All</button>
+      <button type="button" data-f="shared">Shared</button>
+      <button type="button" data-f="private">Private</button>
+    </div>
+  </div>
+  <div id="cards"></div>
+  <p id="list-empty" class="empty" hidden></p>
+  <button id="new-note" class="fab" type="button" aria-label="New note">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</main>
+
+<!-- Single note -->
+<main id="note-view" class="view" hidden>
+  <header class="bar">
+    <button id="back" class="back" type="button">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Notes
+    </button>
+    <div class="bar-right">
+      <span class="status"></span>
+      <span id="presence" class="presence"></span>
+      <button id="share-btn" class="pill" type="button"></button>
+      <button id="note-menu" class="icon-btn" type="button" aria-label="Note options">
+        <svg viewBox="0 0 24 24" class="fill"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="note-body">
+    <input id="note-title" class="note-title" placeholder="Title" autocomplete="off" enterkeyhint="next">
+    <div id="note-meta" class="meta"></div>
+    <div id="readonly-banner" class="readonly-banner" hidden>View only — you can see changes live but not edit.</div>
+    <div id="items"></div>
+    <button id="add-item" class="add-item" type="button">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add item
+    </button>
+    <div id="tail" class="tail"></div>
+  </div>
+
+  <!-- Editing toolbar (sits on top of the keyboard) -->
+  <div id="kbbar" class="kbbar" role="toolbar">
+    <button data-act="check" aria-label="Checkbox"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.3 2.3 4.7-4.9"/></svg></button>
+    <button data-act="bullet" aria-label="Bullet"><svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="1.6" class="fill"/><circle cx="6" cy="17" r="1.6" class="fill"/><path d="M11 7h9M11 17h9"/></svg></button>
+    <button data-act="text" aria-label="Plain text"><svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13"/></svg></button>
+    <button data-act="outdent" aria-label="Outdent"><svg viewBox="0 0 24 24"><path d="M20 6H10M20 12h-7M20 18H10M7 9l-3 3 3 3"/></svg></button>
+    <button data-act="indent" aria-label="Indent"><svg viewBox="0 0 24 24"><path d="M20 6H10M20 12h-7M20 18H10M4 9l3 3-3 3"/></svg></button>
+    <button data-act="up" aria-label="Move up"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+    <button data-act="down" aria-label="Move down"><svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+    <button data-act="delete" aria-label="Delete item"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
+    <button data-act="done" class="done" aria-label="Done">Done</button>
+  </div>
+</main>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-backdrop"></div>
+  <div class="sheet-panel"></div>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>
