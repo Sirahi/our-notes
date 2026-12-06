@@ -5,7 +5,7 @@ A notes and checklist app for you and the people you invite. It runs in the brow
 - **Nested checkboxes and bullets.** Drag the ≡ handle to reorder an item; its sub-items move with it. Drag sideways to nest or un-nest, or drop it onto the middle of a folded item to put it inside.
 - **Sign in with Google.** Every note starts private. Invite people by Gmail address as **Can edit** or **Can view**.
 - **Live updates.** Changes show on the other phone in well under a second. You also see who has the note open and which line they're typing in.
-- **History.** You see who added, checked, edited or deleted what, and each change has an **Undo** button. Deleted notes go to **Recently deleted** for 30 days.
+- **History with Undo and Redo.** You see who added, checked, edited or deleted what. **Undo** reverses the newest change and **Redo** puts it back, like in any editor; the stack is shared by everyone on the note. Undone changes stay listed, greyed out, until a new change replaces them. Deleted notes go to **Recently deleted** for 30 days.
 - **Works offline.** Changes are kept on the phone and sync when you're back online.
 
 ## Files

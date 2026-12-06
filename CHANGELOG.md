@@ -6,6 +6,12 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-06
+
+### Changed
+- Undo and Redo now work like two stacks, shared by everyone on a note. **Undo** reverses the newest change still in effect, and **Redo** puts back the most recently undone one. Making a new change clears Redo. Undoing no longer adds its own entry to the top of History: the undone change is shown greyed out and crossed through instead. Changes saved together, such as ticking an item that also ticks its parent, undo and redo as one step.
+- Existing databases are upgraded automatically on first use.
+
 ## [1.0.2] - 2026-12-06
 
 ### Added

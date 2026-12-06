@@ -27,7 +27,8 @@ const SCHEMA = [
      deleted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, updated_by TEXT, seq INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS history (
      id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL, item_id TEXT, email TEXT NOT NULL,
-     at INTEGER NOT NULL, action TEXT NOT NULL, label TEXT, before TEXT, after TEXT)`,
+     at INTEGER NOT NULL, action TEXT NOT NULL, label TEXT, before TEXT, after TEXT,
+     undone INTEGER NOT NULL DEFAULT 0, undone_at INTEGER, undone_by TEXT)`,
   `CREATE INDEX IF NOT EXISTS history_note ON history(note_id, id)`,
   `CREATE INDEX IF NOT EXISTS history_item ON history(item_id, id)`,
   `CREATE INDEX IF NOT EXISTS notes_seq ON notes(seq)`,
@@ -36,6 +37,12 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS items_note ON items(note_id)`,
 ];
 
+// Columns added after 1.0.2; applied to older databases the first time a query needs them.
+const UPGRADES = [
+  'ALTER TABLE history ADD COLUMN undone INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE history ADD COLUMN undone_at INTEGER',
+  'ALTER TABLE history ADD COLUMN undone_by TEXT',
+];
 const SEQ = `(SELECT v FROM counter WHERE k = 'seq')`;
 const BUMP = `UPDATE counter SET v = v + 1 WHERE k = 'seq'`;
 const KINDS = new Set(['check', 'bullet', 'text']);
@@ -73,6 +80,12 @@ export default {
           await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
           return await route(request, env, ctx, url, body);
         }
+        if (/no such column/i.test(String(e && e.message))) { // older database: add new columns, retry once
+          for (const sql of UPGRADES) {
+            try { await env.DB.prepare(sql).run(); } catch (err) { if (!/duplicate column/i.test(String(err && err.message))) throw err; }
+          }
+          return await route(request, env, ctx, url, body);
+        }
         throw e;
       }
     } catch (e) {
@@ -101,7 +114,8 @@ async function route(request, env, ctx, url, body) {
   if (p === '/api/members' && m === 'POST') return setMember(request, env, ctx, me, body);
   if (p === '/api/leave' && m === 'POST') return leaveNote(request, env, ctx, me, body);
   if (p === '/api/history' && m === 'GET') return getHistory(env, me, url);
-  if (p === '/api/undo' && m === 'POST') return undo(request, env, ctx, me, body);
+  if (p === '/api/undo' && m === 'POST') return undoRedo(request, env, ctx, me, body, false);
+  if (p === '/api/redo' && m === 'POST') return undoRedo(request, env, ctx, me, body, true);
   if (p === '/api/trash' && m === 'GET') return getTrash(env, me);
   if (p === '/api/restore-note' && m === 'POST') return restoreNote(request, env, ctx, me, body);
   throw new HttpError(404, 'Not found');
@@ -255,11 +269,16 @@ async function sync(request, env, ctx, me, body) {
 const ph = (a) => a.map(() => '?').join(', ');
 
 // Applies note/item/pin changes with permission checks, and records history. Returns affected note ids.
-async function applyOps(env, me, rawOps, now = Date.now()) {
+// Recording a change empties that note's redo stack. Undo/redo pass record: false (they move entries
+// between the stacks instead) and `extra` statements to run in the same transaction.
+async function applyOps(env, me, rawOps, now = Date.now(), { record = true, extra = [] } = {}) {
   const db = env.DB;
   const ops = rawOps.filter((o) => o && typeof o === 'object' && isId(o.id) &&
     (o.t === 'note' || o.t === 'pin' || (o.t === 'item' && isId(o.note_id)))).slice(0, MAX_OPS);
-  if (!ops.length) return [];
+  if (!ops.length) {
+    if (extra.length) await db.batch(extra);
+    return [];
+  }
 
   const noteIds = [...new Set(ops.map((o) => (o.t === 'item' ? o.note_id : o.id)))];
   const itemIds = [...new Set(ops.filter((o) => o.t === 'item').map((o) => o.id))];
@@ -268,7 +287,7 @@ async function applyOps(env, me, rawOps, now = Date.now()) {
     db.prepare(`SELECT n.id, n.owner, n.title, n.deleted, m.role FROM notes n
                 LEFT JOIN members m ON m.note_id = n.id AND m.email = ? AND m.removed = 0
                 WHERE n.id IN (${ph(noteIds)})`).bind(me.email, ...noteIds),
-    db.prepare(`SELECT id, item_id, email, action, at FROM history WHERE item_id IN (${ph(histKeys)}) AND at > ? ORDER BY id DESC`)
+    db.prepare(`SELECT id, item_id, email, action, at FROM history WHERE item_id IN (${ph(histKeys)}) AND at > ? AND undone = 0 ORDER BY id DESC`)
       .bind(...histKeys, now - COALESCE_MS),
   ];
   if (itemIds.length) {
@@ -282,6 +301,8 @@ async function applyOps(env, me, rawOps, now = Date.now()) {
 
   const stmts = [];
   const hist = [];
+  const histNotes = new Set();
+  const addHist = (noteId, stmt) => { if (record) { hist.push(stmt); histNotes.add(noteId); } };
   const touched = new Set();
   const affected = new Set();
   const canEdit = (n) => n && !n.deleted && (n.role === 'owner' || n.role === 'editor');
@@ -291,10 +312,10 @@ async function applyOps(env, me, rawOps, now = Date.now()) {
     const last = lastHist.get(key);
     if (last && last.email === me.email && (last.action === action || (action === 'edit' && last.action === 'add')) &&
         now - last.at < COALESCE_MS) {
-      hist.push(db.prepare('UPDATE history SET at = ?, label = ?, after = ? WHERE id = ?')
+      addHist(noteId, db.prepare('UPDATE history SET at = ?, label = ?, after = ? WHERE id = ?')
         .bind(now, label, JSON.stringify(afterObj), last.id));
     } else {
-      hist.push(histInsert(db, noteId, itemId, me.email, now, action, label, beforeObj, afterObj));
+      addHist(noteId, histInsert(db, noteId, itemId, me.email, now, action, label, beforeObj, afterObj));
     }
   };
 
@@ -334,7 +355,7 @@ async function applyOps(env, me, rawOps, now = Date.now()) {
         stmts.push(db.prepare(
           `UPDATE notes SET deleted = 1, deleted_at = ?, updated_at = ?, updated_by = ?, seq = ${SEQ} WHERE id = ? AND owner = ?`
         ).bind(now, now, me.email, op.id, me.email));
-        hist.push(histInsert(db, op.id, null, me.email, now, 'delete_note', n.title, null, null));
+        addHist(op.id, histInsert(db, op.id, null, me.email, now, 'delete_note', n.title, null, null));
         affected.add(op.id);
       }
     } else { // item
@@ -363,10 +384,10 @@ async function applyOps(env, me, rawOps, now = Date.now()) {
       } else {
         const label = 'text' in f ? f.text : b.text;
         if ('deleted' in f && f.deleted !== b.deleted) {
-          hist.push(histInsert(db, op.note_id, op.id, me.email, now, f.deleted ? 'delete' : 'restore', label, null, null));
+          addHist(op.note_id, histInsert(db, op.note_id, op.id, me.email, now, f.deleted ? 'delete' : 'restore', label, null, null));
         }
         if ('checked' in f && f.checked !== b.checked) {
-          hist.push(histInsert(db, op.note_id, op.id, me.email, now, f.checked ? 'check' : 'uncheck', label,
+          addHist(op.note_id, histInsert(db, op.note_id, op.id, me.email, now, f.checked ? 'check' : 'uncheck', label,
             { checked: b.checked }, { checked: f.checked }));
         }
         if ('text' in f && f.text !== b.text) {
@@ -381,7 +402,10 @@ async function applyOps(env, me, rawOps, now = Date.now()) {
       .bind(now, me.email, noteId));
     affected.add(noteId);
   }
-  if (stmts.length) await db.batch([db.prepare(BUMP), ...stmts, ...hist]);
+  // a new change makes whatever was undone before it impossible to redo
+  const dropRedo = [...histNotes].map((id) => db.prepare('DELETE FROM history WHERE note_id = ? AND undone = 1').bind(id));
+  if (stmts.length) await db.batch([db.prepare(BUMP), ...stmts, ...dropRedo, ...hist, ...extra]);
+  else if (extra.length) await db.batch(extra);
   return [...affected];
 }
 
@@ -485,50 +509,98 @@ async function memberRole(env, noteId, email) {
 async function getHistory(env, me, url) {
   const noteId = url.searchParams.get('note');
   if (!isId(noteId) || !(await memberRole(env, noteId, me.email))) throw new HttpError(404, 'Note not found');
-  const r = await env.DB.prepare(
-    `SELECT h.id, h.item_id, h.email, h.at, h.action, h.label, h.before, h.after, u.name
-     FROM history h LEFT JOIN users u ON u.email = h.email WHERE h.note_id = ? ORDER BY h.id DESC LIMIT 200`
-  ).bind(noteId).all();
-  return json({ entries: r.results.map((h) => ({ ...h, before: parse(h.before), after: parse(h.after) })) });
+  const [r, undoTop, redoTop] = await Promise.all([
+    env.DB.prepare(
+      `SELECT h.id, h.item_id, h.email, h.at, h.action, h.label, h.before, h.after, h.undone, u.name
+       FROM history h LEFT JOIN users u ON u.email = h.email WHERE h.note_id = ? ORDER BY h.id DESC LIMIT 200`
+    ).bind(noteId).all(),
+    stackTop(env.DB, noteId, false),
+    stackTop(env.DB, noteId, true),
+  ]);
+  return json({
+    entries: r.results.map((h) => ({ ...h, before: parse(h.before), after: parse(h.after) })),
+    undo: undoTop.length ? undoTop[0].id : null, // what the Undo / Redo buttons would act on
+    redo: redoTop.length ? redoTop[0].id : null,
+  });
 }
 
-async function undo(request, env, ctx, me, body) {
-  const db = env.DB;
-  const h = await db.prepare('SELECT * FROM history WHERE id = ?').bind(Number(body.id) || 0).first();
-  if (!h) throw new HttpError(404, 'Change not found');
-  const role = await memberRole(env, h.note_id, me.email);
-  if (role !== 'owner' && role !== 'editor') throw new HttpError(403, 'You can only view this note');
-  const prev = parse(h.before) || {};
-  const ops = [];
-  const itemOp = (id, f) => ops.push({ t: 'item', id, note_id: h.note_id, f });
-
-  if (h.action === 'rename') {
-    ops.push({ t: 'note', id: h.note_id, f: { title: prev.title || '' } });
-  } else if (['add', 'delete', 'restore', 'check', 'uncheck', 'edit'].includes(h.action)) {
-    const rows = (await db.prepare('SELECT id, parent_id, deleted, updated_at FROM items WHERE note_id = ?').bind(h.note_id).all()).results;
-    const kids = new Map();
-    for (const r of rows) { if (!kids.has(r.parent_id)) kids.set(r.parent_id, []); kids.get(r.parent_id).push(r); }
-    const subtree = (id, pick) => {
-      const out = [id];
-      const walk = (p) => { for (const c of kids.get(p) || []) if (pick(c)) { out.push(c.id); walk(c.id); } };
-      walk(id);
-      return out;
-    };
-    if (h.action === 'add' || h.action === 'restore') {
-      for (const id of subtree(h.item_id, (c) => !c.deleted)) itemOp(id, { deleted: 1 });
-    } else if (h.action === 'delete') { // bring back the item and whatever was deleted along with it
-      for (const id of subtree(h.item_id, (c) => c.deleted && Math.abs(c.updated_at - h.at) < 5000)) itemOp(id, { deleted: 0 });
-    } else if (h.action === 'check' || h.action === 'uncheck') {
-      itemOp(h.item_id, { checked: prev.checked ? 1 : 0 });
-    } else {
-      itemOp(h.item_id, { text: prev.text || '' });
-    }
-  } else {
-    throw new HttpError(400, 'This change cannot be undone');
+// Each note has two stacks made of its history entries:
+//   undo stack: changes that can be undone (undone = 0), newest on top
+//   redo stack: changes that were undone (undone = 1); the most recently undone is on top. Any new
+//               change clears it (see applyOps), so these are always the newest entries.
+// Entries written together (same person, same moment, e.g. ticking a child that ticks its parent)
+// form one step. Returns that top step's entries, in the order to apply them.
+const UNDOABLE = `('add', 'delete', 'restore', 'check', 'uncheck', 'edit', 'rename')`;
+async function stackTop(db, noteId, redo) {
+  if (!redo) {
+    const top = await db.prepare(`SELECT email, at FROM history WHERE note_id = ? AND undone = 0 AND action IN ${UNDOABLE}
+                                  ORDER BY id DESC LIMIT 1`).bind(noteId).first();
+    if (!top) return [];
+    return (await db.prepare(`SELECT * FROM history WHERE note_id = ? AND undone = 0 AND action IN ${UNDOABLE}
+                              AND email = ? AND at = ? ORDER BY id DESC`).bind(noteId, top.email, top.at).all()).results;
   }
-  const affected = await applyOps(env, me, ops.slice(0, MAX_OPS));
-  poke(env, ctx, affected, request.headers.get('x-cid'));
-  return json({ ok: true });
+  const top = await db.prepare(`SELECT undone_at FROM history WHERE note_id = ? AND undone = 1 ORDER BY id ASC LIMIT 1`)
+    .bind(noteId).first();
+  if (!top) return [];
+  return (await db.prepare(`SELECT * FROM history WHERE note_id = ? AND undone = 1 AND undone_at = ? ORDER BY id ASC`)
+    .bind(noteId, top.undone_at).all()).results;
+}
+
+// Undo pops the top step off the undo stack and onto the redo stack; redo does the reverse. Neither
+// writes a new history entry: the entry itself is marked undone (shown greyed out) or not.
+async function undoRedo(request, env, ctx, me, body, redo) {
+  const db = env.DB;
+  const noteId = body.note_id;
+  if (!isId(noteId)) throw new HttpError(400, 'Bad note');
+  const role = await memberRole(env, noteId, me.email);
+  if (role !== 'owner' && role !== 'editor') throw new HttpError(403, 'You can only view this note');
+  const step = await stackTop(db, noteId, redo);
+  if (!step.length) throw new HttpError(409, redo ? 'Nothing to redo' : 'Nothing to undo');
+  if (body.id != null && Number(body.id) !== step[0].id) {
+    throw new HttpError(409, 'Someone just changed this note. Have another look and try again.');
+  }
+
+  const rows = (await db.prepare('SELECT id, parent_id, deleted, updated_at FROM items WHERE note_id = ?').bind(noteId).all()).results;
+  const kids = new Map();
+  for (const r of rows) { if (!kids.has(r.parent_id)) kids.set(r.parent_id, []); kids.get(r.parent_id).push(r); }
+  const subtree = (id, pick) => {
+    const out = [id];
+    const walk = (p) => { for (const c of kids.get(p) || []) if (pick(c)) { out.push(c.id); walk(c.id); } };
+    walk(id);
+    return out;
+  };
+  const itemF = new Map(); // item id -> fields to set (several entries may touch one item)
+  const set = (id, f) => itemF.set(id, Object.assign(itemF.get(id) || {}, f));
+  const hide = (h) => { for (const id of subtree(h.item_id, (c) => !c.deleted)) set(id, { deleted: 1 }); };
+  const unhide = (h, at, slack) => {
+    for (const id of subtree(h.item_id, (c) => c.deleted && Math.abs(c.updated_at - at) <= slack)) set(id, { deleted: 0 });
+  };
+  let title = null;
+  for (const h of step) {
+    const state = parse(redo ? h.after : h.before) || {};
+    switch (h.action) {
+      case 'rename': title = state.title || ''; break;
+      case 'check': case 'uncheck': set(h.item_id, { checked: state.checked ? 1 : 0 }); break;
+      case 'edit': set(h.item_id, { text: state.text || '' }); break;
+      case 'add': case 'restore': // undo hides it again; redo brings back what that undo hid
+        if (redo) unhide(h, h.undone_at, 0); else hide(h);
+        break;
+      case 'delete': // undo brings back the item and whatever was deleted along with it
+        if (redo) hide(h); else unhide(h, h.at, 5000);
+        break;
+    }
+  }
+  const ops = [...itemF].map(([id, f]) => ({ t: 'item', id, note_id: noteId, f }));
+  if (title !== null) ops.push({ t: 'note', id: noteId, f: { title } });
+
+  const now = Date.now();
+  const ids = step.map((h) => h.id);
+  const mark = redo
+    ? db.prepare(`UPDATE history SET undone = 0, undone_at = NULL, undone_by = NULL WHERE id IN (${ph(ids)})`).bind(...ids)
+    : db.prepare(`UPDATE history SET undone = 1, undone_at = ?, undone_by = ? WHERE id IN (${ph(ids)})`).bind(now, me.email, ...ids);
+  const affected = await applyOps(env, me, ops, now, { record: false, extra: [mark] });
+  poke(env, ctx, affected.length ? affected : [noteId], request.headers.get('x-cid'));
+  return json({ ok: true, count: step.length });
 }
 
 async function getTrash(env, me) {

@@ -1372,7 +1372,6 @@
     edit: 'edited', rename: 'renamed the note to', delete_note: 'deleted the note', restore_note: 'restored the note',
     share: 'invited', unshare: 'removed', left: 'left the note',
   };
-  const UNDOABLE = new Set(['add', 'delete', 'restore', 'check', 'uncheck', 'edit', 'rename']);
 
   function describe(e) {
     const who = personName(e.email, e.name);
@@ -1387,6 +1386,11 @@
     }
   }
 
+  // Undo / Redo work like any editor's two stacks, shared by everyone on the note: Undo reverses the
+  // newest change still in effect, Redo puts back the most recently undone one, and making a new
+  // change clears Redo. Undone changes stay listed, greyed out, until something replaces them.
+  const UNDO_ICON = '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>';
+  const REDO_ICON = '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg>';
   async function openHistory(noteId) {
     const body = h('div', 'panel');
     body.append(h('div', 'panel-empty', 'Loading…'));
@@ -1397,26 +1401,40 @@
       try { res = await api('/api/history?note=' + encodeURIComponent(noteId)); }
       catch (e) { body.textContent = ''; body.append(h('div', 'panel-empty', 'You need to be online to see history.')); return; }
       body.textContent = '';
+      if (editable) {
+        const bar = h('div', 'undo-bar');
+        const step = (label, icon, path, id, done) => {
+          const b = h('button', 'undo-btn');
+          b.type = 'button';
+          b.innerHTML = icon;
+          b.append(label);
+          b.disabled = id == null;
+          b.addEventListener('click', async () => {
+            for (const x of $$('button', bar)) x.disabled = true;
+            try { await api(path, { note_id: noteId, id }); await sync(); toast(done); }
+            catch (err) { toast(err.message); }
+            load();
+          });
+          return b;
+        };
+        bar.append(
+          step('Undo', UNDO_ICON, '/api/undo', res.undo, 'Undone'),
+          step('Redo', REDO_ICON, '/api/redo', res.redo, 'Redone'),
+        );
+        body.append(bar);
+      }
       if (!res.entries.length) { body.append(h('div', 'panel-empty', 'No changes yet.')); return; }
       let day = '';
       for (const e of res.entries) {
         const d = new Date(e.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
         if (d !== day) { day = d; body.append(h('div', 'day', d)); }
-        const row = h('div', 'entry');
+        const row = h('div', 'entry' + (e.undone ? ' undone' : ''));
         row.append(avatar(e.email, e.name));
-        const text = h('div', 'entry-body', describe(e));
-        text.append(h('small', '', new Date(e.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })));
+        const text = h('div', 'entry-body');
+        text.append(h('span', 'entry-text', describe(e)));
+        const time = new Date(e.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        text.append(h('small', '', e.undone ? time + ' · undone' : time));
         row.append(text);
-        if (editable && UNDOABLE.has(e.action)) {
-          const b = h('button', 'undo', 'Undo');
-          b.type = 'button';
-          b.addEventListener('click', async () => {
-            b.disabled = true;
-            try { await api('/api/undo', { id: e.id }); await sync(); toast('Undone'); load(); }
-            catch (err) { toast(err.message); b.disabled = false; }
-          });
-          row.append(b);
-        }
         body.append(row);
       }
     };

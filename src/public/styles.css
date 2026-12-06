@@ -303,10 +303,21 @@ body.readonly .box { pointer-events: none; }
 .entry { display: flex; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: flex-start; }
 .entry-body { flex: 1; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
 .entry-body small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
-.entry .undo, .entry .restore {
+.entry .restore {
   flex: 0 0 auto; padding: 5px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 700;
 }
-.entry .undo:disabled { opacity: 0.4; }
+.entry.undone .entry-text { text-decoration: line-through; }
+.entry.undone { opacity: 0.5; }
+.undo-bar {
+  position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 8px 14px 10px; background: var(--card); border-bottom: 1px solid var(--line);
+}
+.undo-btn {
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 0; border-radius: 10px;
+  background: var(--accent-soft); color: var(--accent); font-size: 15px; font-weight: 700;
+}
+.undo-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.undo-btn:disabled { opacity: 0.35; }
 .day { padding: 10px 14px 4px; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 
 @media (min-width: 700px) {
