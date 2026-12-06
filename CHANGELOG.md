@@ -16,4 +16,4 @@ The format is based on Keep a Changelog.
 - Live updates over WebSockets (Durable Object hub) with presence: who is viewing a note and which line they are editing.
 - History per note with plain-language entries and undo; Recently deleted notes kept for 30 days.
 - Offline support (service worker + local queue), installable on the iPhone home screen.
-- Dependency-free build, local dev server, server test suite, and Cloudflare deploy script.
+- Dependency-free build, local dev server, server test suite, and Cloudflare deploy from GitHub Actions (all settings kept as GitHub secrets).

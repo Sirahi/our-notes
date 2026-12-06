@@ -3,7 +3,8 @@
 //   $env:CLOUDFLARE_API_TOKEN = "<token>"     # PowerShell, this window only
 //   node deploy.mjs                           # build + deploy; asks for Google settings the first time
 //   node deploy.mjs --setup                   # re-enter Google client id/secret and allowed emails
-//   node deploy.mjs --ci                      # non-interactive (GitHub Actions): never prompts
+//   node deploy.mjs --ci                      # GitHub Actions: never prompts; reads GOOGLE_CLIENT_ID,
+//                                             # GOOGLE_CLIENT_SECRET and ALLOWED_EMAILS from the environment
 //
 // Optional environment overrides: CLOUDFLARE_ACCOUNT_ID, WORKER_NAME, D1_DATABASE_NAME.
 //
@@ -140,12 +141,40 @@ async function main() {
   const setup = process.argv.includes('--setup');
   const putSecret = (name, text) =>
     cf('PUT', `${acct}/workers/scripts/${config.workerName}/secrets`, { name, text, type: 'secret_text' });
+  const redirectUri = `${appUrl || 'https://<your-worker-url>'}/auth/google/callback`;
+
+  if (CI) {
+    // GitHub Actions: settings come from repository secrets and are re-applied on every deploy,
+    // so GitHub is the one place to change them. Missing ones are reported, not fatal.
+    const id = (process.env.GOOGLE_CLIENT_ID || '').trim();
+    const secret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+    const emails = (process.env.ALLOWED_EMAILS || '').trim();
+    if (id && secret) {
+      await putSecret('GOOGLE_CLIENT_ID', id);
+      await putSecret('GOOGLE_CLIENT_SECRET', secret);
+      console.log('Applied Google sign-in settings.');
+    } else if (id || secret) {
+      throw new Error('Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither.');
+    } else if (!have.has('GOOGLE_CLIENT_ID') || !have.has('GOOGLE_CLIENT_SECRET')) {
+      console.log('\nGoogle sign-in is not set up yet. Create the Google OAuth client with this redirect URI:');
+      console.log(`\n   ${redirectUri}\n`);
+      console.log('then add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET as GitHub secrets and deploy again.');
+    }
+    if (emails) {
+      await putSecret('ALLOWED_EMAILS', parseEmails(emails));
+      console.log('Applied allowed emails.');
+    } else if (!have.has('ALLOWED_EMAILS')) {
+      console.log('ALLOWED_EMAILS is not set yet: add it as a GitHub secret and deploy again.');
+    }
+    console.log(appUrl ? `\nLive at: ${appUrl}` : '\nDeployed. Find the URL in the Cloudflare dashboard under Workers & Pages.');
+    return;
+  }
 
   if (setup || !have.has('GOOGLE_CLIENT_ID') || !have.has('GOOGLE_CLIENT_SECRET')) {
     console.log('\n--- Google sign-in ---');
     console.log('In Google Cloud Console create an OAuth client (type: Web application) with this');
     console.log('Authorized redirect URI:\n');
-    console.log(`   ${appUrl || 'https://<your-worker-url>'}/auth/google/callback\n`);
+    console.log(`   ${redirectUri}\n`);
     console.log('(Full steps in README.md.) Then paste the values here. Leave empty to skip for now.');
     const id = await ask('Client ID: ');
     if (id) {
@@ -162,14 +191,17 @@ async function main() {
     console.log('\n--- Who can create notes ---');
     console.log('Gmail addresses, comma separated (e.g. you@gmail.com, partner@gmail.com).');
     console.log('Anyone you later invite to a note can also sign in, but only to see what you shared.');
-    const emails = await ask('Emails: ');
-    const list = emails.split(/[,\s]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
-    if (!list.length || list.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) throw new Error('Please enter valid email addresses');
-    await putSecret('ALLOWED_EMAILS', list.join(','));
+    await putSecret('ALLOWED_EMAILS', parseEmails(await ask('Emails: ')));
     console.log('Saved.');
   }
 
   console.log(appUrl ? `\nLive at: ${appUrl}` : '\nDeployed. Find the URL in the Cloudflare dashboard under Workers & Pages.');
+}
+
+function parseEmails(text) {
+  const list = text.split(/[,\s]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  if (!list.length || list.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) throw new Error('ALLOWED_EMAILS: please enter valid email addresses, comma separated');
+  return list.join(',');
 }
 
 main().catch((e) => {

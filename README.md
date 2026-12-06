@@ -29,19 +29,21 @@ Local mode skips Google. Sign in by typing `me@example.com` or `wife@example.com
 
 ## Deploy
 
-### 1. Cloudflare (5 min)
+Deploys run on GitHub (**Actions → Release**). All settings live in the repo's `production` environment secrets: **Settings → Environments → production → Add environment secret**.
 
-1. Make a free account at https://dash.cloudflare.com. Open **Workers & Pages** once so your `*.workers.dev` name gets set up.
-   - For full isolation, use an account that only holds this app. A Cloudflare token works across every app in its account.
-2. Create an API token: **My Profile → API Tokens → Create Token → "Edit Cloudflare Workers"** template. Add **Account → D1 → Edit**. Under **Client IP Address Filtering**, add your home IP, and set an expiry date.
-3. Run:
+### 1. Cloudflare token (5 min)
 
-   ```powershell
-   $env:CLOUDFLARE_API_TOKEN = "paste-token-here"
-   node deploy.mjs
-   ```
-
-   It uploads the app and prints a **redirect URI** like `https://our-notes.<you>.workers.dev/auth/google/callback`. Keep that window open.
+1. In the Cloudflare dashboard, open **Workers & Pages** once so your `*.workers.dev` name gets set up.
+2. Create an API token: **API Tokens → Create Token → Start from scratch**.
+   - **Permissions:** Workers Scripts → Edit, and D1 → Edit. Nothing else.
+   - **Resources:** your account.
+   - **No IP filter**, because GitHub's machines change IP.
+   - **Expiry:** about a year. Set a reminder to replace it.
+3. Add these GitHub secrets:
+   - `CLOUDFLARE_API_TOKEN`
+   - `CLOUDFLARE_ACCOUNT_ID`. It's in the dashboard URL (`dash.cloudflare.com/<account id>/...`) or under **Account details**.
+   - `ALLOWED_EMAILS`: the Gmail addresses that may create notes, e.g. `you@gmail.com,wife@gmail.com`
+4. Run **Actions → Release → Run workflow** with tag `v1.0.0`, or push the tag. The deploy log prints the app URL and the Google **redirect URI**, e.g. `https://our-notes.<you>.workers.dev/auth/google/callback`.
 
 ### 2. Google sign-in (10 min, one time)
 
@@ -49,36 +51,24 @@ Local mode skips Google. Sign in by typing `me@example.com` or `wife@example.com
 2. Open **APIs & Services → OAuth consent screen** (also called **Google Auth Platform**):
    - **App name:** Our Notes. **User type:** External. Add your email where it asks for contact details.
    - **Audience:** add your and your wife's Gmail addresses as **test users**. While the app is in Testing mode, only test users can sign in, which is an extra lock. If you later invite friends, add them here too, or click **Publish app**. The app only asks for name and email, so Google doesn't need to review it.
-3. Open **Credentials → Create credentials → OAuth client ID → Web application**. Under **Authorized redirect URIs**, paste the redirect URI that deploy printed. Create it.
-4. Paste the **Client ID** and **Client secret** into the deploy window. Then enter the Gmail addresses that may create notes, e.g. `you@gmail.com, wife@gmail.com`.
+3. Open **Credentials → Create credentials → OAuth client ID → Web application**. Under **Authorized redirect URIs**, paste the redirect URI from the deploy log. Create it.
+4. Add the **Client ID** and **Client secret** as GitHub secrets `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+5. Run **Actions → Release → Run workflow** again with the same tag. Then open the app URL.
 
-Done. Open the printed URL.
+### Releasing updates
 
-- To update the app later: `node deploy.mjs`.
-- To change Google keys or the allowed emails: `node deploy.mjs --setup`.
-- When you're not deploying, delete the API token in the Cloudflare dashboard.
+Add your notes under `[Unreleased]` in `CHANGELOG.md`, then:
 
-### Automatic deploys from GitHub
+```powershell
+git tag v1.0.1
+git push origin v1.0.1
+```
 
-Do the first deploy from your PC (steps 1 and 2), because it needs answers typed in. After that, GitHub can deploy for you:
+GitHub builds the app, runs the server tests, creates a release, and deploys. Every deploy also re-applies the Google and email secrets, so to change those, edit the GitHub secret and deploy again.
 
-1. In the GitHub repo, go to **Settings → Environments → production → Add environment secret** and add:
-   - `CLOUDFLARE_API_TOKEN`
-   - `CLOUDFLARE_ACCOUNT_ID`, which is shown on the right side of the Cloudflare dashboard's Workers & Pages page
-2. To release: add your notes under `[Unreleased]` in `CHANGELOG.md`, then:
+Every push and pull request runs the tests. Pull requests must update `CHANGELOG.md`. Run the tests yourself with `node tests/api.test.mjs`.
 
-   ```powershell
-   git tag v1.0.1
-   git push origin v1.0.1
-   ```
-
-   GitHub builds the app, runs the server tests, creates a release, and deploys. You can also run **Actions → Release → Run workflow** with an existing tag.
-
-Every push and pull request also runs the tests. Pull requests must update `CHANGELOG.md`.
-
-The token in GitHub is permanent, and GitHub's machines have changing IP addresses, so you can't lock the token to your home IP. Keep it in a Cloudflare account that holds only this app, with just Workers Scripts and D1 edit rights.
-
-Run the tests yourself with `node tests/api.test.mjs`.
+**Deploying from your PC** also works, but isn't needed: set `$env:CLOUDFLARE_API_TOKEN` and run `node deploy.mjs`. It asks for the Google settings on the first run. `node deploy.mjs --setup` changes them.
 
 ### 3. Put it on the iPhones
 
