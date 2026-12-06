@@ -1,4 +1,5 @@
-// Service worker: lets the app open without a connection. API calls are never cached.
+// Service worker: lets the app open without a connection. API calls and sign-in pages are never
+// touched: a slow sign-in must never be swapped for the cached app (that loses the sign-in).
 const CACHE = 'our-notes-__VERSION__';
 const SHELL = ['/', '/app.js', '/styles.css', '/manifest.webmanifest', '/icon-192.png', '/apple-touch-icon.png'];
 
@@ -17,7 +18,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
-  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  if (req.method !== 'GET' || url.origin !== location.origin ||
+      url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
   const key = req.mode === 'navigate' ? '/' : req;
   // Network first (so updates show up right away), cached copy when offline or slow.
   e.respondWith((async () => {
