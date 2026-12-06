@@ -6,6 +6,9 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Changed
+- GitHub Actions updated to their Node 24 releases (checkout v7, setup-node v7, action-gh-release v3).
+
 ## [1.0.0] - 2026-12-05
 
 ### Added
