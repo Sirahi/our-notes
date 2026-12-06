@@ -79,7 +79,7 @@ Open the URL in **Safari**, sign in with Google, then tap **Share → Add to Hom
 - **Enter** adds a new item. On an empty sub-item, Enter moves it out a level. Press it again and the checkbox goes away.
 - **Toolbar above the keyboard:** checkbox, bullet, text, outdent, indent, move up, move down, delete.
 - **Backspace** at the start of an item joins it with the item above.
-- Tap the ▾ arrow to fold an item's sub-items. Checking a parent also checks everything under it.
+- Tap the ▾ arrow to fold an item's sub-items. Checking or unchecking a parent does the same to everything under it. A parent checks itself when all its checkbox children are checked, and unchecks when one of them is unchecked.
 - **Pasting** several lines makes one item per line. It understands `- [ ]`, `- [x]`, `-` and indentation.
 - **The pill at the top of a note** (Private / Shared) opens sharing. From there you can invite people, change them between edit and view, or remove them.
 - **The ⋯ menu:** pin, **History**, expand/collapse all, uncheck all, delete checked items, delete note (or leave note, if it isn't yours).

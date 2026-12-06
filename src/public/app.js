@@ -305,7 +305,17 @@
     const { it, T } = sib(id);
     const v = it.checked ? 0 : 1;
     setItem(id, { checked: v });
-    if (v) for (const d of descendants(T, id)) if (d.kind === 'check' && !d.checked) setItem(d.id, { checked: 1 });
+    // A parent's tick means "everything under it is done": the whole sub-tree follows it ...
+    for (const d of descendants(T, id)) if (d.kind === 'check' && !d.checked !== !v) setItem(d.id, { checked: v });
+    // ... and parents follow their children: ticked exactly when all their checkbox children are.
+    for (let p = T.parentOf.get(id); p; p = T.parentOf.get(p)) {
+      const parent = T.byId.get(p);
+      if (!parent || parent.kind !== 'check') break;
+      const boxes = (T.kids.get(p) || []).filter((c) => c.kind === 'check');
+      const done = boxes.length > 0 && boxes.every((c) => c.checked) ? 1 : 0;
+      if (!parent.checked === !done) break;
+      setItem(p, { checked: done });
+    }
   }
   function setKind(id, kind) {
     const it = S.items.get(id);

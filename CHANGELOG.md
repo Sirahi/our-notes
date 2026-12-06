@@ -8,6 +8,9 @@ The format is based on Keep a Changelog.
 
 ## [1.0.1] - 2026-12-06
 
+### Added
+- A parent checkbox ticks itself when all its checkbox children are ticked, and unticks when one is unticked. Unticking a parent unticks everything under it.
+
 ### Fixed
 - A slow Google sign-in (such as the very first one) could fail: the offline helper replaced the sign-in page with the cached app after 4 seconds. Sign-in pages now always go straight to the server.
 
