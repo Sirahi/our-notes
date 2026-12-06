@@ -118,12 +118,21 @@ svg .fill, svg.fill { fill: currentColor; stroke: none; }
 .progress { flex: 0 0 54px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-left: auto; }
 .progress > i { display: block; height: 100%; background: var(--accent); }
 .empty { text-align: center; color: var(--muted); padding: 40px 30px; }
-/* pinned to the bottom of the screen; the list scrolls underneath (.view already leaves room) */
-.app-footer {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  padding: 6px 16px calc(6px + var(--bottom)); text-align: center; font-size: 12px; color: var(--muted);
-  background: var(--bar); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+/* Sign-in and list screens fill the screen exactly: only the middle part scrolls, and the
+   footer sits below it in normal flow, so nothing ever slides underneath it. */
+#login-view:not([hidden]), #list-view:not([hidden]) {
+  display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding-bottom: 0;
 }
+#login-view .login { flex: 1; min-height: 0; overflow-y: auto; }
+.list-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
+  padding-bottom: 96px; /* room to scroll the last card clear of the + button */
+}
+.app-footer {
+  flex: none; padding: 8px 16px calc(8px + var(--bottom)); text-align: center;
+  font-size: 12px; color: var(--muted); background: var(--bg); border-top: 1px solid var(--line);
+}
+#list-view .fab { bottom: calc(46px + var(--bottom)); }
 .fab {
   position: fixed; right: 20px; bottom: calc(24px + var(--bottom)); z-index: 30;
   width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #fff;
