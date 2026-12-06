@@ -75,47 +75,45 @@ let hist = (await call('/api/history?note=n1', null, A)).j.entries;
 console.log(hist.map(e => `${e.email.split('@')[0]} ${e.action} ${e.label}`).join(' | '));
 ok(hist.filter(e => e.item_id === 'i3').length === 1 && hist.find(e => e.item_id === 'i3').label === 'Bread', 'typing coalesced to one "add Bread"');
 ok((await call('/api/history?note=n1', null, (await login('wife@example.com')))).status === 200, 'member can read history');
-// undo / redo stacks. Newest first: wife edits i1 to "Oat milk", I delete Eggs (i2), I add Bread (i3).
-const H = async () => (await call('/api/history?note=n1', null, A)).j;
+// Undo/redo live in the app (command pattern); the server records each command's ops under its id
+// and marks those history lines undone/done when the app sends the undo/redo ops.
+const H = async () => (await call('/api/history?note=n1', null, A)).j.entries;
 const items = async () => new Map((await call('/api/sync', { since: 0 }, A)).j.items.map((i) => [i.id, i]));
-let h0 = await H();
-const editId = h0.entries.find(e => e.action === 'edit').id;
-const delId = h0.entries.find(e => e.action === 'delete').id;
-ok(h0.undo === editId && h0.redo === null, 'undo points at the newest change, nothing to redo');
-await call('/api/undo', { note_id: 'n1', id: h0.undo }, A);
-await call('/api/undo', { note_id: 'n1', id: (await H()).undo }, A);
+const sync1 = (ops, who = A) => call('/api/sync', { since: 0, ops }, who);
+let before = (await H()).length;
+await sync1([{ t: 'item', id: 'i2', note_id: 'n1', f: { deleted: 0 }, a: 'cmd-restore' }]); // bring Eggs back
+await sync1([
+  { t: 'item', id: 'i1', note_id: 'n1', f: { checked: 0 }, a: 'cmd-1' },
+  { t: 'item', id: 'i3', note_id: 'n1', f: { checked: 1 }, a: 'cmd-1' },
+]);
+let hs = await H();
+ok(hs.length === before + 3 && hs.filter((e) => e.action_id === 'cmd-1').length === 2, 'history lines carry their command id');
+await sync1([
+  { t: 'item', id: 'i3', note_id: 'n1', f: { checked: 0 }, u: 'cmd-1' },
+  { t: 'item', id: 'i1', note_id: 'n1', f: { checked: 1 }, u: 'cmd-1' },
+]);
 let it = await items();
-ok(it.get('i1').text === 'Milk' && it.has('i2'), 'two undos revert the edit, then bring Eggs back');
-let h1 = await H();
-ok(h1.entries.length === h0.entries.length, 'undo adds no history entries');
-ok(h1.entries.filter(e => e.undone).map(e => e.id).sort().join() === [editId, delId].sort().join(), 'undone entries are marked');
-ok(h1.redo === delId, 'redo points at the most recently undone change');
-await call('/api/redo', { note_id: 'n1', id: h1.redo }, A);
-it = await items();
-ok(!it.has('i2') && it.get('i1').text === 'Milk', 'redo deletes Eggs again, edit stays undone');
-ok((await H()).redo === editId, 'next redo is the edit');
-ok((await call('/api/undo', { note_id: 'n1', id: editId }, A)).status === 409, 'stale undo (someone changed the note) is refused');
-await call('/api/undo', { note_id: 'n1' }, A); // Eggs back again
-await call('/api/sync', { since: 0, ops: [{ t: 'item', id: 'i3', note_id: 'n1', f: { checked: 1 } }] }, A);
-let h2 = await H();
-ok(h2.redo === null && !h2.entries.some(e => e.undone) && !h2.entries.some(e => e.id === editId), 'a new change clears the redo stack');
-await call('/api/sync', { since: 0, ops: [
-  { t: 'item', id: 'i1', note_id: 'n1', f: { checked: 0 } },
-  { t: 'item', id: 'i3', note_id: 'n1', f: { checked: 0 } },
-] }, A);
-await call('/api/undo', { note_id: 'n1' }, A);
-it = await items();
-ok(it.get('i1').checked === 1 && it.get('i3').checked === 1, 'changes saved together undo as one step');
-await call('/api/redo', { note_id: 'n1' }, A);
-it = await items();
-ok(it.get('i1').checked === 0 && it.get('i3').checked === 0 && (await H()).redo === null, 'and redo as one step');
-await call('/api/sync', { since: 0, ops: [{ t: 'note', id: 'n1', f: { title: 'Shopping' } }] }, A);
-await call('/api/undo', { note_id: 'n1' }, A);
-ok((await call('/api/sync', { since: 0 }, A)).j.notes[0].title === 'Groceries', 'rename can be undone');
-await call('/api/redo', { note_id: 'n1' }, A);
-await call('/api/undo', { note_id: 'n1' }, A);
-ok((await call('/api/undo', { note_id: 'n1' }, F)).status === 403, 'viewer cannot undo');
-ok((await call('/api/redo', { note_id: 'n1' }, F)).status === 403, 'viewer cannot redo');
+hs = await H();
+ok(it.get('i1').checked === 1 && it.get('i3').checked === 0, 'undo ops change the data');
+ok(hs.length === before + 3, 'undo adds no history lines');
+ok(hs.filter((e) => e.action_id === 'cmd-1').every((e) => e.undone === 1), "the command's lines are marked undone");
+await sync1([{ t: 'item', id: 'i1', note_id: 'n1', f: {}, r: 'cmd-1' }]); // field already changed by someone: empty op still marks
+hs = await H();
+ok(hs.filter((e) => e.action_id === 'cmd-1').every((e) => e.undone === 0), 'redo marks them done again (even with no field change)');
+await sync1([{ t: 'item', id: 'i1', note_id: 'n1', f: {}, u: 'cmd-1' }]);
+await sync1([{ t: 'item', id: 'i3', note_id: 'n1', f: { text: 'Bread rolls' }, a: 'cmd-2' }]);
+hs = await H();
+ok(hs.some((e) => e.action_id === 'cmd-1' && e.undone === 1) && hs.length === before + 4, 'a new command keeps undone lines in history');
+await call('/api/sync', { since: 0, ops: [{ t: 'item', id: 'i3', note_id: 'n1', f: { text: 'Bread' }, a: 'cmd-3' }] }, A);
+hs = await H();
+ok(hs.filter((e) => e.action_id === 'cmd-3').length === 1 && hs.filter((e) => e.action_id === 'cmd-2').length === 1, 'edits from different commands are not merged together');
+await sync1([{ t: 'note', id: 'n1', f: { title: 'Shopping' }, a: 'cmd-4' }]);
+await sync1([{ t: 'note', id: 'n1', f: { title: 'Groceries' }, u: 'cmd-4' }]);
+hs = await H();
+ok((await call('/api/sync', { since: 0 }, A)).j.notes[0].title === 'Groceries' && hs.find((e) => e.action_id === 'cmd-4').undone === 1, 'rename undo');
+await sync1([{ t: 'item', id: 'i1', note_id: 'n1', f: {}, r: 'cmd-1' }], F);
+ok((await H()).some((e) => e.action_id === 'cmd-1' && e.undone === 1), "a viewer cannot mark someone's change");
+ok((await call('/api/undo', { note_id: 'n1' }, A)).status === 404, 'no server-side undo endpoint');
 // remove wife -> gone
 wSeq = (await call('/api/sync', { since: 0 }, W)).j.seq;
 await call('/api/members', { note_id: 'n1', email: 'wife@example.com', role: 'remove' }, A);

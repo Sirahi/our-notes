@@ -5,7 +5,7 @@ A notes and checklist app for you and the people you invite. It runs in the brow
 - **Nested checkboxes and bullets.** Drag the ≡ handle to reorder an item; its sub-items move with it. Drag sideways to nest or un-nest, or drop it onto the middle of a folded item to put it inside.
 - **Sign in with Google.** Every note starts private. Invite people by Gmail address as **Can edit** or **Can view**.
 - **Live updates.** Changes show on the other phone in well under a second. You also see who has the note open and which line they're typing in.
-- **History with Undo and Redo.** You see who added, checked, edited or deleted what. **Undo** reverses the newest change and **Redo** puts it back, like in any editor; the stack is shared by everyone on the note. Undone changes stay listed, greyed out, until a new change replaces them. Deleted notes go to **Recently deleted** for 30 days.
+- **Undo and Redo.** Buttons at the top of every note (or Ctrl+Z / Ctrl+Shift+Z). Each of you has your own undo history per note, and undo never overwrites what the other person changed since. **History** (in the ⋯ menu) shows who added, checked, edited or deleted what; undone changes stay listed, greyed out. Deleted notes go to **Recently deleted** for 30 days.
 - **Works offline.** Changes are kept on the phone and sync when you're back online.
 
 ## Files
@@ -82,6 +82,7 @@ Open the URL in **Safari**, sign in with Google, then tap **Share → Add to Hom
 - Tap the ▾ arrow to fold an item's sub-items. Checking or unchecking a parent does the same to everything under it. A parent checks itself when all its checkbox children are checked, and unchecks when one of them is unchecked.
 - **Pasting** several lines makes one item per line. It understands `- [ ]`, `- [x]`, `-` and indentation.
 - **The pill at the top of a note** (Private / Shared) opens sharing. From there you can invite people, change them between edit and view, or remove them.
+- **↶ ↷ in the top bar** undo and redo your changes to the note.
 - **The ⋯ menu:** pin, **History**, expand/collapse all, uncheck all, delete checked items, delete note (or leave note, if it isn't yours).
 - **Your avatar** (top right of the list) has **Recently deleted**, sign out, and sign out on all devices.
 - **On a laptop:** Tab / Shift+Tab indents and outdents, Alt+↑ / Alt+↓ moves items, Ctrl+Enter checks an item.
@@ -92,7 +93,7 @@ Open the URL in **Safari**, sign in with Google, then tap **Share → Add to Hom
 |---|---|---|---|
 | See the note live | ✓ | ✓ | ✓ |
 | Add, edit, check, move, delete items | ✓ | ✓ | |
-| Rename the note, undo changes | ✓ | ✓ | |
+| Rename the note, undo/redo their own changes | ✓ | ✓ | |
 | Invite, change roles, remove people | ✓ | | |
 | Delete or restore the note | ✓ | | |
 

@@ -9,7 +9,10 @@ The format is based on Keep a Changelog.
 ## [1.0.3] - 2026-12-06
 
 ### Changed
-- Undo and Redo now work like two stacks, shared by everyone on a note. **Undo** reverses the newest change still in effect, and **Redo** puts back the most recently undone one. Making a new change clears Redo. Undoing no longer adds its own entry to the top of History: the undone change is shown greyed out and crossed through instead. Changes saved together, such as ticking an item that also ticks its parent, undo and redo as one step.
+- Undo and Redo rebuilt on the command pattern. Every edit (typing, ticking, new lines, indenting, moving, dragging, pasting, deleting, renaming) runs as a command through the note's history, with an undo stack and a redo stack, like any editor. A new edit clears Redo.
+- **Undo** and **Redo** buttons sit in the note's top bar; Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) work on a laptop, and so does the iPhone's own undo. Continuous typing in one line undoes as one step, and the cursor goes back to where it was.
+- Each person has their own undo stack per note. On a shared note, undo only reverts your own change and leaves anything someone else changed since untouched.
+- History is now a read-only log: undoing no longer adds an entry on top; the undone change stays listed, greyed out and crossed through.
 - Existing databases are upgraded automatically on first use.
 
 ## [1.0.2] - 2026-12-06

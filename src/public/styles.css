@@ -61,6 +61,7 @@ svg .fill, svg.fill { fill: currentColor; stroke: none; }
 .back svg { width: 26px; height: 26px; stroke-width: 2.4; }
 .icon-btn { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--accent); }
 .icon-btn:active, .back:active { opacity: 0.5; }
+.icon-btn:disabled { opacity: 0.3; }
 .avatar {
   width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff;
   font-weight: 700; font-size: 15px; display: grid; place-items: center;
@@ -308,16 +309,6 @@ body.readonly .box { pointer-events: none; }
 }
 .entry.undone .entry-text { text-decoration: line-through; }
 .entry.undone { opacity: 0.5; }
-.undo-bar {
-  position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
-  padding: 8px 14px 10px; background: var(--card); border-bottom: 1px solid var(--line);
-}
-.undo-btn {
-  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 0; border-radius: 10px;
-  background: var(--accent-soft); color: var(--accent); font-size: 15px; font-weight: 700;
-}
-.undo-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.undo-btn:disabled { opacity: 0.35; }
 .day { padding: 10px 14px 4px; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 
 @media (min-width: 700px) {

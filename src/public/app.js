@@ -121,6 +121,7 @@
       members: [...S.members].map(([id, m]) => [id, [...m.values()]]),
     });
     LS.set('nb.pending', [...S.pending.values()]);
+    LS.set('nb.undo', { email: S.me.email, notes: [...histories].map(([id, h]) => [id, { undos: h.undos, redos: h.redos }]) });
   }
   function loadCache() {
     const c = LS.get('nb.cache', null);
@@ -129,7 +130,21 @@
     S.notes = new Map((c.notes || []).map((n) => [n.id, n]));
     S.items = new Map((c.items || []).map((i) => [i.id, i]));
     S.members = new Map((c.members || []).map(([id, list]) => [id, new Map(list.map((p) => [p.email, p]))]));
-    S.pending = new Map((LS.get('nb.pending', []) || []).map((e) => [e.t + ':' + e.id, e]));
+    S.pending = new Map((LS.get('nb.pending', []) || []).map((e) => {
+      e.tag = e.tag || '';
+      e.k = e.k || e.t + ':' + e.id + '|' + e.tag;
+      return [e.k, e];
+    }));
+    const u = LS.get('nb.undo', null);
+    histories.clear();
+    if (u && u.email === S.me.email) {
+      for (const [id, h] of u.notes || []) {
+        const hist = new History();
+        hist.undos = (h.undos || []).map(EditCommand.from);
+        hist.redos = (h.redos || []).map(EditCommand.from);
+        histories.set(id, hist);
+      }
+    }
   }
   function clearLocal() {
     S.seq = 0;
@@ -137,15 +152,19 @@
     S.items.clear();
     S.members.clear();
     S.pending.clear();
+    histories.clear();
     LS.del('nb.cache');
     LS.del('nb.pending');
+    LS.del('nb.undo');
   }
   function saveCollapsed() { LS.set('nb.collapsed', [...S.collapsed]); }
 
   // ================================================================ mutations (local first, then queued)
-  function queue(t, id, noteId, f) {
-    const key = t + ':' + id;
-    const e = S.pending.get(key) || { t, id, note_id: noteId, f: {}, v: 0 };
+  // Ops wait in S.pending, one entry per item/note per command, in order. `tag` names the command:
+  // 'a:<id>' did it, 'u:<id>' undid it, 'r:<id>' redid it, '' = not undoable (e.g. creating a note).
+  function queue(t, id, noteId, f, tag = '') {
+    const key = t + ':' + id + '|' + tag;
+    const e = S.pending.get(key) || { k: key, t, id, note_id: noteId, f: {}, v: 0, tag };
     Object.assign(e.f, f);
     e.v++;
     S.pending.set(key, e);
@@ -153,23 +172,236 @@
     setStatus('pending');
     scheduleSync();
   }
+  // All unsent fields for one item/note, merged in order (null if none).
+  function pendingFields(t, id) {
+    let f = null;
+    for (const e of S.pending.values()) if (e.t === t && e.id === id) f = Object.assign(f || {}, e.f);
+    return f;
+  }
   function bumpNote(noteId) {
     const n = S.notes.get(noteId);
     if (n) { n.updated_at = now(); n.updated_by = S.me.email; }
   }
+  // setItem / createItem / setNote are the only ways the app changes data. They run inside a
+  // command, which records the change so it can be undone.
   function setItem(id, f) {
     const it = S.items.get(id);
     if (!it || !canEdit(it.note_id)) return;
+    track('item', id, Object.keys(f));
     Object.assign(it, f, { updated_at: now(), updated_by: S.me.email });
-    queue('item', id, it.note_id, f);
+    queue('item', id, it.note_id, f, tagNow());
     bumpNote(it.note_id);
   }
   function setNote(id, f) {
     const n = S.notes.get(id);
     if (!n) return;
+    track('note', id, Object.keys(f));
     Object.assign(n, f, { updated_at: now(), updated_by: S.me.email });
-    queue('note', id, null, f);
+    queue('note', id, null, f, tagNow());
   }
+
+  // ================================================================ commands: undo & redo
+  // Command pattern. Every edit runs as a command through its note's History:
+  //   history.execute(cmd)  runs it, puts it on the undo stack, empties the redo stack
+  //   history.undo()        takes the newest command off the undo stack, undoes it, puts it on redo
+  //   history.redo()        the reverse
+  // EditCommand records which fields its edit changed (before -> after), so every kind of edit
+  // undoes the same way. On a shared note, undo/redo skip any field someone else has changed
+  // since, so their work is never overwritten.
+  const ITEM_FIELDS = ['parent_id', 'pos', 'kind', 'text', 'checked', 'deleted'];
+  const MERGE_MS = 2000; // typing in the same line within this time stays one command
+  const MAX_UNDO = 100;
+  const same = (a, b) => (a ?? null) === (b ?? null);
+  let recording = null; // the command whose edit is running right now
+  let quiet = 0; // > 0 while making changes that are deliberately not undoable
+
+  function track(t, id, keys, created = false) {
+    if (recording) recording.track(t, id, keys, created);
+    else if (!quiet) console.error('Change made outside a command', t, id, keys);
+  }
+  const tagNow = () => (recording ? 'a:' + recording.id : '');
+  function quietly(fn) {
+    quiet++;
+    try { return fn(); } finally { quiet--; }
+  }
+
+  class Command {
+    constructor(noteId, name) {
+      this.id = uid();
+      this.noteId = noteId;
+      this.name = name;
+      this.at = now();
+    }
+    execute() {}
+    undo() {}
+    redo() {}
+  }
+
+  class EditCommand extends Command {
+    constructor(noteId, name, edit, mergeKey = null) {
+      super(noteId, name);
+      this.edit = edit; // the function that makes the change
+      this.mergeKey = mergeKey;
+      this.changes = []; // [{ t: 'item' | 'note', id, created, before: {field: value}, after: {...}, snap }]
+    }
+    static from(o) { return Object.assign(new EditCommand(o.noteId, o.name, null, o.mergeKey), o); }
+    toJSON() {
+      const { id, noteId, name, at, mergeKey, changes, caretBefore, caretAfter } = this;
+      return { id, noteId, name, at, mergeKey, changes, caretBefore, caretAfter };
+    }
+
+    execute() {
+      if (!this.caretBefore) this.caretBefore = caretNow(); // typing on keeps the first one
+      const outer = recording;
+      recording = this;
+      let result;
+      try { result = this.edit(); } finally { recording = outer; }
+      this.caretAfter = caretNow();
+      this.at = now();
+      // note where each field ended up; forget fields that ended where they started
+      this.changes = this.changes.filter((c) => {
+        const cur = c.t === 'item' ? S.items.get(c.id) : S.notes.get(c.id);
+        if (!cur) return false;
+        for (const k of c.created ? ITEM_FIELDS : Object.keys(c.before)) c.after[k] = cur[k] ?? null;
+        if (c.t === 'item') c.snap = Object.fromEntries(ITEM_FIELDS.map((k) => [k, cur[k] ?? null]));
+        if (c.created) return true;
+        for (const k of Object.keys(c.before)) if (same(c.before[k], c.after[k])) { delete c.before[k]; delete c.after[k]; }
+        return Object.keys(c.before).length > 0;
+      });
+      return result;
+    }
+    track(t, id, keys, created) {
+      let c = this.changes.find((x) => x.t === t && x.id === id);
+      if (!c) {
+        c = { t, id, created, before: created ? { deleted: 1 } : {}, after: {} };
+        this.changes.push(c);
+      }
+      if (c.created) return;
+      const cur = t === 'item' ? S.items.get(id) : S.notes.get(id);
+      for (const k of keys) if (!(k in c.before)) c.before[k] = cur ? cur[k] ?? null : null;
+    }
+    undo() { this.apply('before', 'after', 'u'); }
+    redo() { this.apply('after', 'before', 'r'); }
+    // Sets each recorded field to its `to` value where it still holds its `from` value.
+    apply(to, from, tag) {
+      const list = to === 'before' ? [...this.changes].reverse() : this.changes;
+      for (const c of list) {
+        const cur = c.t === 'item' ? (S.items.get(c.id) || { ...c.snap, deleted: 1 }) : (S.notes.get(c.id) || {});
+        const f = {};
+        for (const [k, v] of Object.entries(c[to])) {
+          const untouched = (c.created && to === 'after') || same(cur[k], c[from][k]);
+          if (untouched && !same(cur[k], v)) f[k] = v;
+        }
+        applyFields(c, this.noteId, f, tag + ':' + this.id);
+      }
+    }
+  }
+
+  // Writes undo/redo results. Always queues an op (even an empty one): it tells the server to
+  // mark this command's history lines undone or done again.
+  function applyFields(c, noteId, f, tag) {
+    const stamp = { updated_at: now(), updated_by: S.me.email };
+    if (c.t === 'item') {
+      let it = S.items.get(c.id);
+      if (!it && Object.keys(f).length) { it = { id: c.id, note_id: noteId, ...c.snap, deleted: 1 }; S.items.set(c.id, it); }
+      if (it) Object.assign(it, f, stamp);
+      queue('item', c.id, noteId, f, tag);
+    } else {
+      const n = S.notes.get(c.id);
+      if (n) Object.assign(n, f, stamp);
+      queue('note', c.id, null, f, tag);
+    }
+    bumpNote(noteId);
+  }
+
+  class History {
+    constructor() {
+      this.undos = [];
+      this.redos = [];
+    }
+    execute(cmd) {
+      if (recording) return cmd.edit(); // already inside a command: becomes part of it
+      const last = this.undos[this.undos.length - 1];
+      let result;
+      if (cmd.mergeKey && last && last.mergeKey === cmd.mergeKey && !this.redos.length && now() - last.at < MERGE_MS) {
+        last.edit = cmd.edit; // still typing in the same line: grow the same command
+        result = last.execute();
+        if (!last.changes.length) this.undos.pop();
+      } else {
+        result = cmd.execute();
+        if (!cmd.changes.length) return result; // nothing changed, nothing to undo
+        this.undos.push(cmd);
+        if (this.undos.length > MAX_UNDO) this.undos.shift();
+      }
+      this.redos = [];
+      historyChanged();
+      return result;
+    }
+    undo() {
+      const cmd = this.undos.pop();
+      if (cmd) { cmd.undo(); this.redos.push(cmd); historyChanged(); }
+      return cmd;
+    }
+    redo() {
+      const cmd = this.redos.pop();
+      if (cmd) { cmd.redo(); this.undos.push(cmd); historyChanged(); }
+      return cmd;
+    }
+  }
+
+  const histories = new Map(); // note id -> History
+  function historyOf(noteId) {
+    if (!histories.has(noteId)) histories.set(noteId, new History());
+    return histories.get(noteId);
+  }
+  // Runs `edit` as one undoable command on a note. Returns whatever `edit` returns.
+  function command(noteId, name, edit, mergeKey = null) {
+    if (!noteId || !canEdit(noteId)) return undefined;
+    return historyOf(noteId).execute(new EditCommand(noteId, name, edit, mergeKey));
+  }
+  function historyChanged() {
+    saveCache();
+    updateUndoButtons();
+  }
+  function undoRedo(redo) {
+    const noteId = S.route;
+    if (!noteId || !canEdit(noteId)) return;
+    const typing = !!caretNow(); // only move the cursor if the keyboard is up; never pop it open
+    const cmd = redo ? historyOf(noteId).redo() : historyOf(noteId).undo();
+    if (!cmd) return;
+    render();
+    const title = $('#note-title');
+    if (document.activeElement === title) title.value = (S.notes.get(noteId) || {}).title || '';
+    if (typing) restoreCaret(redo ? cmd.caretAfter : cmd.caretBefore);
+    toast((redo ? 'Redone: ' : 'Undone: ') + cmd.name);
+  }
+  // Where the cursor is: { id, off } in an item, { title: true, off } in the title, or null.
+  function caretNow() {
+    const a = document.activeElement;
+    if (!a) return null;
+    if (a.id === 'note-title') return { title: true, off: a.selectionStart || 0 };
+    if (a.classList && a.classList.contains('txt')) return { id: a.closest('.row').dataset.id, off: caretOffset(a) };
+    return null;
+  }
+  function restoreCaret(c) {
+    if (c && c.title) {
+      const t = $('#note-title');
+      t.focus({ preventScroll: true });
+      const off = Math.min(c.off, t.value.length);
+      t.setSelectionRange(off, off);
+    } else if (c && rowEls.has(c.id)) {
+      focusItem(c.id, Math.min(c.off, rowEls.get(c.id)._txt.textContent.length));
+    } // otherwise the cursor stays where it is (render keeps it if its line still exists)
+  }
+  function updateUndoButtons() {
+    const editable = !!S.route && canEdit(S.route);
+    const h = S.route && histories.get(S.route);
+    $('#undo-btn').hidden = $('#redo-btn').hidden = !editable;
+    $('#undo-btn').disabled = !(h && h.undos.length);
+    $('#redo-btn').disabled = !(h && h.redos.length);
+  }
+  const quote = (t) => '“' + trunc(t || '') + '”';
+
   function setPinned(id, pinned) {
     const n = S.notes.get(id);
     if (!n) return;
@@ -258,8 +490,9 @@
       id: uid(), note_id: noteId, parent_id: parentId || null, pos, kind, text,
       checked, deleted: 0, updated_at: now(), updated_by: S.me.email,
     };
+    track('item', it.id, [], true);
     S.items.set(it.id, it);
-    queue('item', it.id, noteId, { parent_id: it.parent_id, pos, kind, text, checked, deleted: 0 });
+    queue('item', it.id, noteId, { parent_id: it.parent_id, pos, kind, text, checked, deleted: 0 }, tagNow());
     bumpNote(noteId);
     return it.id;
   }
@@ -392,11 +625,11 @@
         syncAgain = false;
         const order = { note: 0, item: 1, pin: 2 };
         const batch = [...S.pending.values()].sort((a, b) => order[a.t] - order[b.t]).slice(0, OPS_PER_REQUEST);
-        const sent = batch.map((e) => [e.t + ':' + e.id, e.v]);
+        const sent = batch.map((e) => [e.k, e.v]);
         const since = S.seq;
         const res = await api('/api/sync', {
           since,
-          ops: batch.map((e) => ({ t: e.t, id: e.id, note_id: e.note_id, f: e.f })),
+          ops: batch.map((e) => ({ t: e.t, id: e.id, note_id: e.note_id, f: e.f, ...(e.tag ? { [e.tag[0]]: e.tag.slice(2) } : {}) })),
         });
         for (const [k, v] of sent) {
           const e = S.pending.get(k);
@@ -425,6 +658,7 @@
     S.members.delete(id);
     for (const [iid, it] of S.items) if (it.note_id === id) S.items.delete(iid);
     for (const [k, e] of S.pending) if (e.id === id || e.note_id === id) S.pending.delete(k);
+    histories.delete(id);
   }
 
   function applyRemote(res) {
@@ -439,9 +673,7 @@
     for (const id of res.gone || []) lose(id);
     for (const n of res.notes) {
       if (n.deleted) { lose(n.id); continue; }
-      const pn = S.pending.get('note:' + n.id);
-      const pp = S.pending.get('pin:' + n.id);
-      const merged = Object.assign({}, n, pn ? pn.f : {}, pp ? pp.f : {});
+      const merged = Object.assign({}, n, pendingFields('note', n.id), pendingFields('pin', n.id));
       const prev = S.notes.get(n.id);
       if (!prev || JSON.stringify(prev) !== JSON.stringify(merged)) changed = true;
       S.notes.set(n.id, merged);
@@ -455,9 +687,9 @@
     }
     for (const it of res.items) {
       if (!S.notes.has(it.note_id)) continue;
-      const p = S.pending.get('item:' + it.id);
+      const p = pendingFields('item', it.id);
       const prev = S.items.get(it.id);
-      const merged = Object.assign({}, it, p ? p.f : {});
+      const merged = Object.assign({}, it, p);
       if (merged.deleted) {
         if (prev) { S.items.delete(it.id); changed = true; }
         continue;
@@ -737,6 +969,7 @@
     flashIds.clear();
     renderPresence();
     updateToolbar();
+    updateUndoButtons();
   }
 
   function updateRow(row, r, editable) {
@@ -793,12 +1026,13 @@
     caret.addEventListener('click', () => toggleCollapse(id));
     box.addEventListener('click', () => {
       const it = S.items.get(id);
-      if (it && it.kind === 'check' && canEdit(it.note_id)) { toggleCheck(id); render(); }
+      if (it && it.kind === 'check' && canEdit(it.note_id)) { checkCommand(id); render(); }
     });
     txt.addEventListener('input', () => {
       let text = txt.textContent;
       if (text.includes('\n')) { text = text.replace(/\n/g, ' '); txt.textContent = text; setCaret(txt, text.length); }
-      setItem(id, { text });
+      const it = S.items.get(id);
+      if (it) command(it.note_id, 'Typing in ' + quote(text), () => setItem(id, { text }), 'text:' + id);
     });
     txt.addEventListener('keydown', (e) => onKey(e, id, txt));
     txt.addEventListener('beforeinput', (e) => {
@@ -873,7 +1107,7 @@
   function onKey(e, id, txt) {
     if (e.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey && !(e.metaKey || e.ctrlKey)) { e.preventDefault(); onEnter(id, txt); return; }
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); toggleCheck(id); render(); return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); checkCommand(id); render(); return; }
     if (e.key === 'Backspace') { onBackspace(e, id, txt); return; }
     if (e.key === 'Tab') { e.preventDefault(); act(e.shiftKey ? 'outdent' : 'indent'); return; }
     if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); act('up'); return; }
@@ -881,7 +1115,16 @@
     if (e.key === 'Escape') { txt.blur(); }
   }
 
+  function checkCommand(id) {
+    const it = S.items.get(id);
+    if (it) command(it.note_id, (it.checked ? 'Uncheck ' : 'Check ') + quote(it.text), () => toggleCheck(id));
+  }
+
   function onEnter(id, txt) {
+    const it = S.items.get(id);
+    if (it) command(it.note_id, 'New line', () => enterEdit(id, txt));
+  }
+  function enterEdit(id, txt) {
     const it = S.items.get(id);
     if (!it || !canEdit(it.note_id)) return;
     const text = txt.textContent;
@@ -909,6 +1152,10 @@
   }
 
   function onBackspace(e, id, txt) {
+    const it = S.items.get(id);
+    if (it) command(it.note_id, 'Join lines', () => backspaceEdit(e, id, txt));
+  }
+  function backspaceEdit(e, id, txt) {
     const sel = window.getSelection();
     if (!sel || !sel.isCollapsed || caretOffset(txt) !== 0) return;
     const { it, T } = sib(id);
@@ -943,6 +1190,10 @@
   }
 
   function onPaste(e, id, txt) {
+    const it = S.items.get(id);
+    if (it) command(it.note_id, 'Paste', () => pasteEdit(e, id, txt));
+  }
+  function pasteEdit(e, id, txt) {
     const data = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
     e.preventDefault();
     const lines = data.replace(/\r\n?/g, '\n').split('\n').filter((l) => l.trim() !== '');
@@ -975,7 +1226,14 @@
   }
 
   // ---------------------------------------------------------------- toolbar
+  const ACT_NAMES = { check: 'Make checkbox', bullet: 'Make bullet', text: 'Make plain text', indent: 'Indent',
+    outdent: 'Outdent', up: 'Move up', down: 'Move down', delete: 'Delete' };
   function act(name) {
+    const it = S.activeId && S.items.get(S.activeId);
+    if (name === 'done' || !it) { actEdit(name); return; }
+    command(it.note_id, ACT_NAMES[name] + (name === 'delete' ? ' ' + quote(it.text) : ''), () => actEdit(name));
+  }
+  function actEdit(name) {
     const id = S.activeId;
     if (name === 'done') { if (document.activeElement) document.activeElement.blur(); return; }
     if (!id || !S.items.has(id) || !canEdit(S.items.get(id).note_id)) return;
@@ -1157,6 +1415,11 @@
     cleanupDrag();
     const d = drag;
     drag = null;
+    const moved = S.items.get(d.id);
+    command(d.noteId, 'Move ' + quote(moved && moved.text), () => dropEdit(d));
+    render();
+  }
+  function dropEdit(d) {
     if (d.target && d.target.into && S.notes.has(d.noteId) && S.items.has(d.id) && S.items.has(d.target.into)) {
       // Dropped onto a folded parent: becomes its last child; the parent stays folded and flashes.
       const parent = d.target.into;
@@ -1186,7 +1449,6 @@
         if (curParent !== parent) { settleParents(d.noteId, curParent); settleParents(d.noteId, parent); }
       }
     }
-    render();
   }
 
   // ================================================================ navigation & notes
@@ -1220,9 +1482,10 @@
   }
 
   function discardNote(id) {
-    const unsynced = S.pending.has('note:' + id) && S.pending.get('note:' + id).f.created;
+    const unsynced = !!(pendingFields('note', id) || {}).created;
     if (unsynced) { dropNote(id); saveCache(); return; } // server never saw it
-    setNote(id, { deleted: 1 });
+    quietly(() => setNote(id, { deleted: 1 }));
+    histories.delete(id);
     S.notes.delete(id);
     for (const [iid, it] of S.items) if (it.note_id === id) S.items.delete(iid);
     for (const [k, e] of S.pending) if (e.note_id === id) S.pending.delete(k);
@@ -1236,7 +1499,7 @@
       created_at: t, updated_at: t, updated_by: S.me.email });
     S.members.set(id, new Map([[S.me.email, { email: S.me.email, role: 'owner', name: S.me.name }]]));
     queue('note', id, null, { title: '', created: 1 });
-    createItem(id, '', 0, 'check', '');
+    quietly(() => createItem(id, '', 0, 'check', ''));
     openNote(id);
     $('#note-title').focus();
   }
@@ -1255,16 +1518,21 @@
       { label: 'Collapse all', run: () => { const T = buildTree(n.id); for (const i of all) if ((T.kids.get(i.id) || []).length) S.collapsed.add(i.id); saveCollapsed(); render(); } },
     ];
     if (editable && anyChecked) {
-      actions.push({ label: 'Uncheck all', run: () => { for (const i of all) if (i.checked) setItem(i.id, { checked: 0 }); render(); } });
+      actions.push({ label: 'Uncheck all', run: () => {
+        command(n.id, 'Uncheck all', () => { for (const i of all) if (i.checked) setItem(i.id, { checked: 0 }); });
+        render();
+      } });
       actions.push({ label: 'Delete checked items', danger: true, run: () => {
-        for (const i of all) if (i.kind === 'check' && i.checked && S.items.has(i.id) && !S.items.get(i.id).deleted) deleteItem(i.id);
+        command(n.id, 'Delete checked items', () => {
+          for (const i of all) if (i.kind === 'check' && i.checked && S.items.has(i.id) && !S.items.get(i.id).deleted) deleteItem(i.id);
+        });
         render();
       } });
     }
     if (role === 'owner') {
       actions.push({ label: 'Delete note', danger: true, run: () => {
         if (!confirm(isShared(n) ? 'Delete this note for everyone? You can restore it from Recently deleted for 30 days.' : 'Delete this note? You can restore it from Recently deleted for 30 days.')) return;
-        setNote(n.id, { deleted: 1 });
+        quietly(() => setNote(n.id, { deleted: 1 }));
         S.notes.delete(n.id);
         goList();
       } });
@@ -1377,7 +1645,8 @@
     const who = personName(e.email, e.name);
     const q = (s) => '“' + trunc(s) + '”';
     switch (e.action) {
-      case 'edit': return `${who} changed ${q(e.before && e.before.text)} to ${q(e.after && e.after.text)}`;
+      case 'edit': return e.before && e.before.text ? `${who} changed ${q(e.before.text)} to ${q(e.after && e.after.text)}` : `${who} wrote ${q(e.after && e.after.text)}`;
+      case 'add': return e.label ? `${who} added ${q(e.label)}` : `${who} added a line`;
       case 'rename': return `${who} renamed the note to ${q(e.label)}`;
       case 'share': return `${who} invited ${e.label} (${e.after && e.after.role === 'viewer' ? 'can view' : 'can edit'})`;
       case 'unshare': return `${who} removed ${e.label}`;
@@ -1386,59 +1655,30 @@
     }
   }
 
-  // Undo / Redo work like any editor's two stacks, shared by everyone on the note: Undo reverses the
-  // newest change still in effect, Redo puts back the most recently undone one, and making a new
-  // change clears Redo. Undone changes stay listed, greyed out, until something replaces them.
-  const UNDO_ICON = '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>';
-  const REDO_ICON = '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg>';
+  // The note's activity log. Undo/Redo themselves are the buttons at the top of the note;
+  // changes someone undid stay listed here, greyed out.
   async function openHistory(noteId) {
     const body = h('div', 'panel');
     body.append(h('div', 'panel-empty', 'Loading…'));
     sheet('History', [], body, 'Done');
-    const editable = canEdit(noteId);
-    const load = async () => {
-      let res;
-      try { res = await api('/api/history?note=' + encodeURIComponent(noteId)); }
-      catch (e) { body.textContent = ''; body.append(h('div', 'panel-empty', 'You need to be online to see history.')); return; }
-      body.textContent = '';
-      if (editable) {
-        const bar = h('div', 'undo-bar');
-        const step = (label, icon, path, id, done) => {
-          const b = h('button', 'undo-btn');
-          b.type = 'button';
-          b.innerHTML = icon;
-          b.append(label);
-          b.disabled = id == null;
-          b.addEventListener('click', async () => {
-            for (const x of $$('button', bar)) x.disabled = true;
-            try { await api(path, { note_id: noteId, id }); await sync(); toast(done); }
-            catch (err) { toast(err.message); }
-            load();
-          });
-          return b;
-        };
-        bar.append(
-          step('Undo', UNDO_ICON, '/api/undo', res.undo, 'Undone'),
-          step('Redo', REDO_ICON, '/api/redo', res.redo, 'Redone'),
-        );
-        body.append(bar);
-      }
-      if (!res.entries.length) { body.append(h('div', 'panel-empty', 'No changes yet.')); return; }
-      let day = '';
-      for (const e of res.entries) {
-        const d = new Date(e.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-        if (d !== day) { day = d; body.append(h('div', 'day', d)); }
-        const row = h('div', 'entry' + (e.undone ? ' undone' : ''));
-        row.append(avatar(e.email, e.name));
-        const text = h('div', 'entry-body');
-        text.append(h('span', 'entry-text', describe(e)));
-        const time = new Date(e.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-        text.append(h('small', '', e.undone ? time + ' · undone' : time));
-        row.append(text);
-        body.append(row);
-      }
-    };
-    load();
+    let res;
+    try { res = await api('/api/history?note=' + encodeURIComponent(noteId)); }
+    catch (e) { body.textContent = ''; body.append(h('div', 'panel-empty', 'You need to be online to see history.')); return; }
+    body.textContent = '';
+    if (!res.entries.length) { body.append(h('div', 'panel-empty', 'No changes yet.')); return; }
+    let day = '';
+    for (const e of res.entries) {
+      const d = new Date(e.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+      if (d !== day) { day = d; body.append(h('div', 'day', d)); }
+      const row = h('div', 'entry' + (e.undone ? ' undone' : ''));
+      row.append(avatar(e.email, e.name));
+      const text = h('div', 'entry-body');
+      text.append(h('span', 'entry-text', describe(e)));
+      const time = new Date(e.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      text.append(h('small', '', e.undone ? time + ' · undone' : time));
+      row.append(text);
+      body.append(row);
+    }
   }
 
   async function openTrash() {
@@ -1579,13 +1819,17 @@
     $('#back').addEventListener('click', goList);
     $('#share-btn').addEventListener('click', openShare);
     $('#note-menu').addEventListener('click', noteMenu);
-    $('#note-title').addEventListener('input', (e) => { if (S.route && canEdit(S.route)) setNote(S.route, { title: e.target.value }); });
+    $('#note-title').addEventListener('input', (e) => { if (S.route && canEdit(S.route)) {
+      const noteId = S.route;
+      const title = e.target.value;
+      command(noteId, 'Rename to ' + quote(title), () => setNote(noteId, { title }), 'title:' + noteId);
+    } });
     $('#note-title').addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing) return;
       e.preventDefault();
       const flat = flatten(buildTree(S.route));
       if (flat.length) focusItem(flat[0].it.id);
-      else { const id = createItem(S.route, '', 0, 'check', ''); if (id) { render(); focusItem(id, 0); } }
+      else { const id = command(S.route, 'New item', () => createItem(S.route, '', 0, 'check', '')); if (id) { render(); focusItem(id, 0); } }
     });
     const addAtEnd = () => {
       if (!S.route || !canEdit(S.route)) return;
@@ -1595,14 +1839,27 @@
       const flat = flatten(T);
       const lastRow = flat[flat.length - 1];
       if (lastRow && lastRow.it.text === '') { focusItem(lastRow.it.id, 0); return; }
-      const id = createItem(S.route, '', roots.length, last ? last.kind : 'check', '');
+      const id = command(S.route, 'New item', () => createItem(S.route, '', roots.length, last ? last.kind : 'check', ''));
       render();
-      focusItem(id, 0);
+      if (id) focusItem(id, 0);
     };
     $('#add-item').addEventListener('click', addAtEnd);
     $('#tail').addEventListener('click', addAtEnd);
 
     for (const b of $$('#kbbar button')) onTap(b, () => act(b.dataset.act));
+    onTap($('#undo-btn'), () => undoRedo(false));
+    onTap($('#redo-btn'), () => undoRedo(true));
+    document.addEventListener('keydown', (e) => {
+      if (!S.route || !(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' || k === 'y') { e.preventDefault(); undoRedo(k === 'y' || e.shiftKey); }
+    }, true);
+    document.addEventListener('beforeinput', (e) => {
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault(); // the browser's own text undo would bypass our stacks
+        undoRedo(e.inputType === 'historyRedo');
+      }
+    }, true);
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', placeToolbar);
       window.visualViewport.addEventListener('scroll', placeToolbar);
