@@ -102,7 +102,7 @@ async function main() {
   }
 
   // 3. Worker code (+ the real-time hub; its one-time migration is only sent on the first deploy)
-  const { outFile, version } = build();
+  const { outFile, version, appVersion } = build();
   const code = fs.readFileSync(outFile);
   let firstTime = config.migrationTag !== MIGRATION_TAG;
   try { // ask Cloudflare rather than trusting the local record (CI has none)
@@ -119,7 +119,7 @@ async function main() {
   }
   config.migrationTag = MIGRATION_TAG;
   saveConfig();
-  console.log(`Uploaded Worker "${config.workerName}" (version ${version})`);
+  console.log(`Uploaded Worker "${config.workerName}" (v${appVersion}, build ${version})`);
 
   // 4. Public address on workers.dev
   try {

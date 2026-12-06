@@ -2,7 +2,7 @@
 
 A notes and checklist app for you and the people you invite. It runs in the browser: add it to your iPhone home screen and it opens like an app. It's hosted on Cloudflare's free plan and uses no npm packages. You only need Node, plus the files in this folder.
 
-- **Nested checkboxes and bullets.** Drag the ≡ handle to reorder an item; its sub-items move with it. Drag sideways to nest or un-nest.
+- **Nested checkboxes and bullets.** Drag the ≡ handle to reorder an item; its sub-items move with it. Drag sideways to nest or un-nest, or drop it onto the middle of a folded item to put it inside.
 - **Sign in with Google.** Every note starts private. Invite people by Gmail address as **Can edit** or **Can view**.
 - **Live updates.** Changes show on the other phone in well under a second. You also see who has the note open and which line they're typing in.
 - **History.** You see who added, checked, edited or deleted what, and each change has an **Undo** button. Deleted notes go to **Recently deleted** for 30 days.
@@ -57,7 +57,7 @@ Deploys run on GitHub (**Actions → Release**). All settings live in the repo's
 
 ### Releasing updates
 
-Add your notes under `[Unreleased]` in `CHANGELOG.md`, then:
+Move your notes from `[Unreleased]` in `CHANGELOG.md` into a new `## [x.y.z] - date` heading (the app's footer shows this number), then:
 
 ```powershell
 git tag v1.0.1

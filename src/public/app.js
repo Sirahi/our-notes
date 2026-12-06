@@ -270,19 +270,23 @@
     setItem(id, { parent_id: parentId || null, pos });
   }
   function indent(id) {
-    const { T, sibs, idx } = sib(id);
+    const { it, T, p, sibs, idx } = sib(id);
     if (idx <= 0) return false;
     const np = sibs[idx - 1];
     if (S.collapsed.delete(np.id)) saveCollapsed();
     moveItem(id, np.id, (T.kids.get(np.id) || []).length);
+    settleParents(it.note_id, p);
+    settleParents(it.note_id, np.id);
     return true;
   }
   function outdent(id) {
-    const { T, p } = sib(id);
+    const { it, T, p } = sib(id);
     if (!p) return false;
     const gp = T.parentOf.get(p) || '';
     const gs = T.kids.get(gp) || [];
     moveItem(id, gp, gs.findIndex((s) => s.id === p) + 1);
+    settleParents(it.note_id, p);
+    settleParents(it.note_id, gp);
     return true;
   }
   function moveUp(id) {
@@ -298,8 +302,9 @@
     return true;
   }
   function deleteItem(id) {
-    const { it, T } = sib(id);
+    const { it, T, p } = sib(id);
     for (const d of [it, ...descendants(T, id)]) setItem(d.id, { deleted: 1 });
+    settleParents(it.note_id, p);
   }
   function toggleCheck(id) {
     const { it, T } = sib(id);
@@ -307,12 +312,19 @@
     setItem(id, { checked: v });
     // A parent's tick means "everything under it is done": the whole sub-tree follows it ...
     for (const d of descendants(T, id)) if (d.kind === 'check' && !d.checked !== !v) setItem(d.id, { checked: v });
-    // ... and parents follow their children: ticked exactly when all their checkbox children are.
-    for (let p = T.parentOf.get(id); p; p = T.parentOf.get(p)) {
+    // ... and parents follow their children.
+    settleParents(it.note_id, T.parentOf.get(id));
+  }
+  // From parentId upward: each checkbox parent is ticked exactly when all its checkbox children are.
+  // A parent left with no checkbox children keeps its tick.
+  function settleParents(noteId, parentId) {
+    const T = buildTree(noteId);
+    for (let p = parentId; p; p = T.parentOf.get(p)) {
       const parent = T.byId.get(p);
       if (!parent || parent.kind !== 'check') break;
       const boxes = (T.kids.get(p) || []).filter((c) => c.kind === 'check');
-      const done = boxes.length > 0 && boxes.every((c) => c.checked) ? 1 : 0;
+      if (!boxes.length) break;
+      const done = boxes.every((c) => c.checked) ? 1 : 0;
       if (!parent.checked === !done) break;
       setItem(p, { checked: done });
     }
@@ -1065,9 +1077,31 @@
   function updateDrag() {
     const { rest, y, x } = drag;
     let i = 0;
+    let into = null; // hovering over the middle of a folded parent drops the item inside it
     for (; i < rest.length; i++) {
-      const r = rowEls.get(rest[i].it.id).getBoundingClientRect();
+      const row = rest[i];
+      const r = rowEls.get(row.it.id).getBoundingClientRect();
+      if (row.hasKids && S.collapsed.has(row.it.id) && y >= r.top + r.height * 0.25 && y <= r.bottom - r.height * 0.25) {
+        into = row;
+        break;
+      }
       if (y < r.top + r.height / 2) break;
+    }
+    const intoEl = into && rowEls.get(into.it.id);
+    if (drag.intoEl !== intoEl) {
+      if (drag.intoEl) drag.intoEl.classList.remove('drop-into');
+      if (intoEl) intoEl.classList.add('drop-into');
+      drag.intoEl = intoEl;
+    }
+    drag.line.hidden = !!into;
+    drag.ghost.classList.toggle('over-target', !!into);
+    if (into) {
+      drag.ghost.style.top = drag.top0 + (y - drag.y0) + 'px';
+      const shift = (into.depth + 1 - drag.d0) * INDENT;
+      drag.ghost.style.transform = `translateX(${shift}px)`;
+      drag.ghost.style.width = drag.width - shift + 'px';
+      drag.target = { into: into.it.id };
+      return;
     }
     const prev = rest[i - 1];
     const next = rest[i];
@@ -1106,6 +1140,7 @@
     drag.ghost.remove();
     drag.line.remove();
     for (const mid of drag.moving) { const el = rowEls.get(mid); if (el) el.classList.remove('drag-src'); }
+    if (drag.intoEl) drag.intoEl.classList.remove('drop-into');
     document.body.classList.remove('dragging');
     window.removeEventListener('pointermove', onDragMove);
     window.removeEventListener('pointerup', onDragEnd);
@@ -1122,7 +1157,16 @@
     cleanupDrag();
     const d = drag;
     drag = null;
-    if (d.target && S.notes.has(d.noteId) && S.items.has(d.id)) {
+    if (d.target && d.target.into && S.notes.has(d.noteId) && S.items.has(d.id) && S.items.has(d.target.into)) {
+      // Dropped onto a folded parent: becomes its last child; the parent stays folded and flashes.
+      const parent = d.target.into;
+      const T = buildTree(d.noteId);
+      const oldParent = T.parentOf.get(d.id) || '';
+      moveItem(d.id, parent, (T.kids.get(parent) || []).filter((s) => !d.moving.has(s.id)).length);
+      settleParents(d.noteId, oldParent);
+      settleParents(d.noteId, parent);
+      flashIds.add(parent);
+    } else if (d.target && S.notes.has(d.noteId) && S.items.has(d.id)) {
       const { i, depth } = d.target;
       let parent = '';
       let prevSib = null;
@@ -1139,6 +1183,7 @@
       if (curParent !== parent || curIdx !== index) {
         if (parent && S.collapsed.delete(parent)) saveCollapsed();
         moveItem(d.id, parent, index);
+        if (curParent !== parent) { settleParents(d.noteId, curParent); settleParents(d.noteId, parent); }
       }
     }
     render();
