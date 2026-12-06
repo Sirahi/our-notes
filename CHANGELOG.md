@@ -6,13 +6,17 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-06
+
+### Added
+- Drop an item onto the middle of a folded parent to put it inside, without unfolding it.
+- Moving, indenting, outdenting and deleting items also keep parent ticks up to date.
+- Footer with `Copyright Sirahi` and the app version (taken from this changelog's newest release heading), kept below the scrolling list.
+
 ## [1.0.1] - 2026-12-06
 
 ### Added
 - A parent checkbox ticks itself when all its checkbox children are ticked, and unticks when one is unticked. Unticking a parent unticks everything under it.
-- Drop an item onto the middle of a folded parent to put it inside, without unfolding it.
-- Moving, indenting, outdenting and deleting items also keep parent ticks up to date.
-- Footer with `Copyright Sirahi` and the app version, taken from this changelog's newest release heading.
 
 ### Fixed
 - A slow Google sign-in (such as the very first one) could fail: the offline helper replaced the sign-in page with the cached app after 4 seconds. Sign-in pages now always go straight to the server.
