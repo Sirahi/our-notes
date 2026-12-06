@@ -118,7 +118,12 @@ svg .fill, svg.fill { fill: currentColor; stroke: none; }
 .progress { flex: 0 0 54px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-left: auto; }
 .progress > i { display: block; height: 100%; background: var(--accent); }
 .empty { text-align: center; color: var(--muted); padding: 40px 30px; }
-.app-footer { margin-top: 24px; text-align: center; font-size: 12px; color: var(--muted); opacity: 0.9; }
+/* pinned to the bottom of the screen; the list scrolls underneath (.view already leaves room) */
+.app-footer {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  padding: 6px 16px calc(6px + var(--bottom)); text-align: center; font-size: 12px; color: var(--muted);
+  background: var(--bar); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
 .fab {
   position: fixed; right: 20px; bottom: calc(24px + var(--bottom)); z-index: 30;
   width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #fff;
